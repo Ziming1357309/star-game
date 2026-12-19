@@ -1,0 +1,551 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no,viewport-fit=cover">
+<title>星际幸存者</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+  body {
+    background:#050713; color:#fff; overflow:hidden; height:100vh;
+    font-family:system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;
+  }
+  #wrap { position:relative; width:100vw; height:100vh; overflow:hidden; }
+  canvas { display:block; touch-action:none; }
+
+  .panel {
+    position:absolute; inset:0; display:flex; flex-direction:column;
+    align-items:center; justify-content:center; gap:8px;
+    background:rgba(2,4,10,.76); text-align:center; padding:22px; z-index:5;
+  }
+  .hidden { display:none !important; }
+  h1 { font-size:38px; color:#70e8ff; letter-spacing:2px; margin-bottom:6px; }
+  p  { color:#9fb3d1; font-size:14px; line-height:1.9; }
+  button {
+    border:0; border-radius:12px; padding:13px 34px; margin-top:14px;
+    font-size:18px; font-weight:700; cursor:pointer;
+    background:#26c6da; color:#04121a;
+  }
+  button:active { transform:scale(.96); }
+
+  .cards { display:flex; gap:14px; flex-wrap:wrap; justify-content:center; margin-top:18px; }
+  .card {
+    width:170px; min-height:128px; padding:16px;
+    border:1px solid #38d9f5; border-radius:16px; background:#101b38;
+    cursor:pointer; transition:transform .15s,border-color .15s;
+  }
+  .card:hover { border-color:#7fffe0; transform:translateY(-3px); }
+  .card b { display:block; font-size:18px; margin-bottom:8px; color:#eaf5ff; }
+  .card span { font-size:13px; color:#93a8c6; line-height:1.6; }
+
+  #hud {
+    position:absolute; top:12px; left:12px; right:12px;
+    display:flex; justify-content:space-between; align-items:flex-start;
+    pointer-events:none; font-size:14px; text-shadow:0 2px 4px #000;
+  }
+  .bar {
+    width:170px; height:12px; margin-top:6px; border-radius:8px;
+    background:rgba(255,255,255,.15); overflow:hidden;
+  }
+  .bar > i {
+    display:block; height:100%; width:100%;
+    background:linear-gradient(90deg,#ff4d6d,#ff8a5b);
+    transition:width .1s linear;
+  }
+  #info { margin-top:6px; font-size:12px; color:#9fb3d1; }
+  #right { text-align:right; color:#cfe0ff; line-height:1.8; }
+  .best { color:#8fa6c4; font-size:13px; }
+  .best b { color:#ffd166; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="c"></canvas>
+
+  <!-- ===== HUD ===== -->
+  <div id="hud" class="hidden">
+    <div>
+      <span>❤</span>
+      <div class="bar"><i id="hp"></i></div>
+      <div id="info">Lv.1</div>
+    </div>
+    <div id="right">
+      <div id="time">0s</div>
+      <div id="kill">击杀 0</div>
+    </div>
+  </div>
+
+  <!-- ===== 开始 ===== -->
+  <div id="menu" class="panel">
+    <h1>星际幸存者</h1>
+    <p>
+      鼠标移动 / WASD / 方向键 控制飞船<br>
+      手机按住屏幕拖动（松开就停）<br>
+      武器自动锁定最近的敌人，捡绿色核心升级
+    </p>
+    <p class="best">最高纪录：<b id="best">0 秒</b></p>
+    <button onclick="start()">开始游戏</button>
+  </div>
+
+  <!-- ===== 升级选卡 ===== -->
+  <div id="choose" class="panel hidden">
+    <h1 style="font-size:26px">升级！</h1>
+    <div class="cards" id="cards"></div>
+  </div>
+
+  <!-- ===== 结算 ===== -->
+  <div id="over" class="panel hidden">
+    <h1>飞船解体</h1>
+    <p id="result"></p>
+    <button onclick="start()">再来一局</button>
+  </div>
+</div>
+
+<script>
+const cv  = document.getElementById('c');
+const ctx = cv.getContext('2d');
+const $   = id => document.getElementById(id);
+
+let W = 0, H = 0;
+
+function resize(){
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  W = window.innerWidth;
+  H = window.innerHeight;
+  cv.width  = Math.round(W * dpr);
+  cv.height = Math.round(H * dpr);
+  cv.style.width  = W + 'px';
+  cv.style.height = H + 'px';
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);   // 高清屏不糊
+  initStars();
+}
+window.addEventListener('resize', resize);
+
+/* ================= 背景星星 ================= */
+const stars = [];
+function initStars(){
+  stars.length = 0;
+  const n = Math.round(W * H / 14000);
+  for (let i = 0; i < n; i++){
+    stars.push({
+      x: Math.random() * W,
+      y: Math.random() * H,
+      r: Math.random() * 1.5 + 0.4,
+      v: Math.random() * 20 + 8
+    });
+  }
+}
+
+/* ================= 工具 ================= */
+const rand = (a, b) => a + Math.random() * (b - a);
+const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+
+/* ================= 状态 ================= */
+let state = 'menu';
+let p = null;
+let bullets = [], enemies = [], orbs = [], particles = [];
+let keys = {};
+let pointer = { x: 0, y: 0, has: false };
+let holding = false;
+let spawnTimer = 0, elapsed = 0, kills = 0, shake = 0;
+let last = 0;
+
+let best = +(localStorage.getItem('bestStar') || 0);
+$('best').textContent = best + ' 秒';
+
+/* ================= 升级项 ================= */
+const upgrades = [
+  { name:'强化伤害', desc:'子弹伤害 +25%',   run(){ p.dmg *= 1.25; } },
+  { name:'提升射速', desc:'射击间隔 -20%',   run(){ p.cd *= 0.8; } },
+  { name:'多重弹道', desc:'同时多打 1 发',   run(){ p.shots++; } },
+  { name:'子弹穿透', desc:'可多穿透 1 个敌人', run(){ p.pierce++; } },
+  { name:'增加护甲', desc:'生命上限 +20 并回满', run(){ p.maxhp += 20; p.hp = p.maxhp; } },
+  { name:'引力场',   desc:'拾取范围 +45',    run(){ p.magnet += 45; } },
+  { name:'快速移动', desc:'移动速度 +12%',   run(){ p.speed *= 1.12; } },
+  { name:'紧急修复', desc:'立即回复 40 生命', run(){ p.hp = Math.min(p.maxhp, p.hp + 40); } }
+];
+
+/* ================= 开始 / 重开 ================= */
+function start(){
+  p = {
+    x: W / 2, y: H / 2, r: 15,
+    hp: 100, maxhp: 100, speed: 240,
+    dmg: 18, cd: 0.45, shots: 1, pierce: 0,
+    magnet: 90, xp: 0, need: 6, level: 1,
+    fire: 0, inv: 0
+  };
+  bullets = []; enemies = []; orbs = []; particles = [];
+  keys = {};
+  holding = false; pointer.has = false;
+  spawnTimer = 0; elapsed = 0; kills = 0; shake = 0;
+
+  state = 'play';
+  $('menu').classList.add('hidden');
+  $('over').classList.add('hidden');
+  $('choose').classList.add('hidden');
+  $('hud').classList.remove('hidden');
+}
+
+/* ================= 升级选卡 ================= */
+function levelUp(){
+  state = 'choose';
+  const pool = upgrades.slice().sort(() => Math.random() - 0.5).slice(0, 3);
+  const box = $('cards');
+  box.innerHTML = '';
+  pool.forEach(u => {
+    const d = document.createElement('div');
+    d.className = 'card';
+    d.innerHTML = '<b>' + u.name + '</b><span>' + u.desc + '</span>';
+    d.onclick = () => {
+      u.run();
+      $('choose').classList.add('hidden');
+      state = 'play';
+    };
+    box.appendChild(d);
+  });
+  $('choose').classList.remove('hidden');
+}
+
+/* ================= 结束 ================= */
+function gameOver(){
+  state = 'over';
+  const sec = Math.floor(elapsed);
+  if (sec > best){
+    best = sec;
+    localStorage.setItem('bestStar', String(sec));
+  }
+  $('result').textContent =
+    '存活 ' + elapsed.toFixed(1) + ' 秒 ｜ 击杀 ' + kills + ' ｜ 最高 ' + best + ' 秒';
+  $('best').textContent = best + ' 秒';
+  $('over').classList.remove('hidden');
+  $('hud').classList.add('hidden');
+}
+
+/* ================= 粒子 ================= */
+function burst(x, y, color, n){
+  for (let i = 0; i < (n || 10); i++){
+    particles.push({
+      x, y,
+      vx: rand(-130, 130), vy: rand(-130, 130),
+      life: rand(0.2, 0.55), color
+    });
+  }
+}
+
+/* ================= 生成敌人 ================= */
+function spawn(){
+  const side = Math.floor(rand(0, 4));
+  let x, y;
+  const m = 30;
+  if (side === 0){ x = -m; y = rand(0, H); }
+  else if (side === 1){ x = W + m; y = rand(0, H); }
+  else if (side === 2){ x = rand(0, W); y = -m; }
+  else { x = rand(0, W); y = H + m; }
+
+  let cfg;
+  if (elapsed > 45 && Math.random() < 0.18){
+    cfg = { r:12, hp:26, sp:128, color:'#ffd54a', dmg:8 };
+  } else if (elapsed > 90 && Math.random() < 0.16){
+    cfg = { r:27, hp:130, sp:50, color:'#b066ff', dmg:18 };
+  } else {
+    cfg = { r:16, hp:34 + elapsed * 0.4, sp:rand(56, 80), color:'#ff5577', dmg:11 };
+  }
+
+  enemies.push({
+    x, y,
+    r: cfg.r,
+    hp: cfg.hp, maxhp: cfg.hp,
+    sp: cfg.sp,
+    color: cfg.color,
+    dmg: cfg.dmg,
+    hit: 0
+  });
+}
+
+/* ================= 更新 ================= */
+function update(dt){
+  elapsed += dt;
+  p.fire -= dt;
+  p.inv  -= dt;
+
+  /* --- 移动 --- */
+  let dx = 0, dy = 0;
+  if (keys['w'] || keys['arrowup'])    dy--;
+  if (keys['s'] || keys['arrowdown'])  dy++;
+  if (keys['a'] || keys['arrowleft'])  dx--;
+  if (keys['d'] || keys['arrowright']) dx++;
+
+  if (dx || dy){
+    const l = Math.hypot(dx, dy);
+    p.x += dx / l * p.speed * dt;
+    p.y += dy / l * p.speed * dt;
+  } else if (pointer.has){
+    const d = dist(p, pointer);
+    if (d > 4){
+      p.x += (pointer.x - p.x) / d * p.speed * dt;
+      p.y += (pointer.y - p.y) / d * p.speed * dt;
+    }
+  }
+  p.x = Math.max(p.r, Math.min(W - p.r, p.x));
+  p.y = Math.max(p.r, Math.min(H - p.r, p.y));
+
+  /* --- 刷怪 --- */
+  spawnTimer -= dt;
+  if (spawnTimer <= 0){
+    spawn();
+    spawnTimer = Math.max(0.3, 1.1 - elapsed * 0.006);
+  }
+
+  /* --- 自动锁定最近敌人并开火 --- */
+  let target = null, near = Infinity;
+  for (const e of enemies){
+    const d = dist(p, e);
+    if (d < near){ near = d; target = e; }
+  }
+  if (target && p.fire <= 0){
+    const base = Math.atan2(target.y - p.y, target.x - p.x);
+    for (let i = 0; i < p.shots; i++){
+      const a = base + (i - (p.shots - 1) / 2) * 0.14;
+      bullets.push({
+        x: p.x, y: p.y,
+        vx: Math.cos(a) * 620, vy: Math.sin(a) * 620,
+        life: 1.6, left: p.pierce, dead: false
+      });
+    }
+    p.fire = p.cd;
+  }
+
+  /* --- 子弹飞行 --- */
+  for (const b of bullets){
+    b.x += b.vx * dt;
+    b.y += b.vy * dt;
+    b.life -= dt;
+  }
+  bullets = bullets.filter(b =>
+    !b.dead && b.life > 0 && b.x > -20 && b.x < W + 20 && b.y > -20 && b.y < H + 20
+  );
+
+  /* --- 敌人追人 --- */
+  for (const e of enemies){
+    const a = Math.atan2(p.y - e.y, p.x - e.x);
+    e.x += Math.cos(a) * e.sp * dt;
+    e.y += Math.sin(a) * e.sp * dt;
+    e.hit -= dt;
+  }
+
+  /* --- 子弹命中 --- */
+  for (const b of bullets){
+    if (b.dead) continue;
+    for (const e of enemies){
+      if (b.dead || e.dead) continue;
+      if (dist(b, e) < e.r + 4){
+        e.hp -= p.dmg;
+        e.hit = 0.08;
+        burst(b.x, b.y, '#70e8ff', 4);
+        if (b.left > 0) b.left--;
+        else b.dead = true;
+
+        if (e.hp <= 0){
+          e.dead = true;
+          kills++;
+          orbs.push({ x: e.x, y: e.y, r: 7 });
+          burst(e.x, e.y, e.color, 12);
+          shake = 0.12;
+        }
+      }
+    }
+  }
+  bullets = bullets.filter(b => !b.dead);
+  enemies = enemies.filter(e => !e.dead);
+
+  /* --- 经验核心 --- */
+  for (const o of orbs){
+    const d = dist(p, o);
+    if (d > 0 && d < p.magnet){
+      o.x += (p.x - o.x) / d * 280 * dt;
+      o.y += (p.y - o.y) / d * 280 * dt;
+    }
+    if (dist(p, o) < p.r + o.r){
+      o.dead = true;
+      p.xp++;
+      if (p.xp >= p.need && state === 'play'){
+        p.xp -= p.need;
+        p.level++;
+        p.need = Math.floor(p.need * 1.45);
+        levelUp();
+      }
+    }
+  }
+  orbs = orbs.filter(o => !o.dead);
+
+  /* --- 敌人撞人 --- */
+  for (const e of enemies){
+    if (!e.dead && p.inv <= 0 && dist(p, e) < e.r + p.r){
+      p.hp -= e.dmg;
+      p.inv = 0.7;
+      shake = 0.25;
+      burst(p.x, p.y, '#ff6666', 14);
+    }
+  }
+
+  /* --- 粒子 --- */
+  for (const q of particles){
+    q.x += q.vx * dt;
+    q.y += q.vy * dt;
+    q.vx *= 0.96;
+    q.vy *= 0.96;
+    q.life -= dt;
+  }
+  particles = particles.filter(q => q.life > 0);
+
+  if (shake > 0) shake = Math.max(0, shake - dt);
+  if (p.hp <= 0){
+    p.hp = 0;
+    gameOver();
+  }
+}
+
+/* ================= 绘制 ================= */
+function draw(dt){
+  ctx.clearRect(0, 0, W, H);
+
+  // 星空
+  ctx.fillStyle = '#0d1730';
+  for (const s of stars){
+    s.y += s.v * dt;
+    if (s.y > H){ s.y = -2; s.x = Math.random() * W; }
+    ctx.fillRect(s.x, s.y, s.r, s.r);
+  }
+
+  ctx.save();
+  if (shake > 0) ctx.translate(rand(-6, 6), rand(-6, 6));
+
+  // 经验核心
+  for (const o of orbs){
+    ctx.fillStyle = '#39ff88';
+    ctx.shadowColor = '#39ff88';
+    ctx.shadowBlur = 12;
+    ctx.beginPath();
+    ctx.arc(o.x, o.y, o.r, 0, 6.2832);
+    ctx.fill();
+    ctx.shadowBlur = 0;
+  }
+
+  // 我方子弹
+  ctx.fillStyle = '#80ecff';
+  for (const b of bullets) ctx.fillRect(b.x - 3, b.y - 3, 6, 6);
+
+  // 敌人
+  for (const e of enemies){
+    ctx.fillStyle = e.hit > 0 ? '#ffffff' : e.color;
+    ctx.beginPath();
+    ctx.arc(e.x, e.y, e.r, 0, 6.2832);
+    ctx.fill();
+
+    // 只有受伤后才显示血条
+    if (e.hp < e.maxhp){
+      const w = e.r * 2;
+      ctx.fillStyle = 'rgba(0,0,0,.6)';
+      ctx.fillRect(e.x - e.r, e.y - e.r - 9, w, 4);
+      ctx.fillStyle = '#36ff88';
+      ctx.fillRect(e.x - e.r, e.y - e.r - 9, w * Math.max(0, e.hp / e.maxhp), 4);
+    }
+  }
+
+  // 玩家
+  if (p){
+    // 拾取范围
+    ctx.strokeStyle = 'rgba(90,200,255,.10)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.magnet, 0, 6.2832);
+    ctx.stroke();
+
+    const blink = p.inv > 0 && Math.floor(p.inv * 12) % 2 === 0;
+    if (!blink){
+      ctx.fillStyle = 'rgba(66,207,255,.18)';
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.r + 5, 0, 6.2832);
+      ctx.fill();
+
+      ctx.fillStyle = '#42cfff';
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.r, 0, 6.2832);
+      ctx.fill();
+
+      ctx.fillStyle = '#062033';
+      ctx.beginPath();
+      ctx.arc(p.x - 4, p.y - 3, 4, 0, 6.2832);
+      ctx.fill();
+    }
+  }
+
+  // 粒子
+  for (const q of particles){
+    ctx.globalAlpha = Math.max(0, q.life * 2);
+    ctx.fillStyle = q.color;
+    ctx.fillRect(q.x, q.y, 4, 4);
+  }
+  ctx.globalAlpha = 1;
+
+  ctx.restore();
+
+  // HUD
+  if (p){
+    $('hp').style.width = Math.max(0, p.hp / p.maxhp * 100) + '%';
+    $('info').textContent = 'Lv.' + p.level + ' (' + p.xp + '/' + p.need + ')';
+    $('time').textContent = Math.floor(elapsed) + 's';
+    $('kill').textContent = '击杀 ' + kills;
+  }
+}
+
+/* ================= 主循环 ================= */
+function loop(now){
+  if (!last) last = now;
+  const dt = Math.min((now - last) / 1000, 0.033);
+  last = now;
+
+  if (state === 'play') update(dt);
+  else if (shake > 0) shake = Math.max(0, shake - dt);
+
+  draw(dt);
+  requestAnimationFrame(loop);
+}
+
+/* ================= 输入 ================= */
+window.addEventListener('keydown', e => {
+  keys[e.key.toLowerCase()] = true;
+  if (['arrowup','arrowdown','arrowleft','arrowright',' '].includes(e.key.toLowerCase())) e.preventDefault();
+});
+window.addEventListener('keyup', e => { keys[e.key.toLowerCase()] = false; });
+window.addEventListener('blur', () => { keys = {}; });   // 切窗口时清空，防止一直往边上冲
+
+cv.addEventListener('pointerdown', e => {
+  const r = cv.getBoundingClientRect();
+  holding = true;
+  pointer.x = e.clientX - r.left;
+  pointer.y = e.clientY - r.top - (e.pointerType === 'touch' ? 50 : 0);
+  pointer.has = true;
+});
+
+cv.addEventListener('pointermove', e => {
+  // 鼠标：不用按住也跟随；手机：按住才跟随
+  if (e.pointerType === 'mouse' || holding){
+    const r = cv.getBoundingClientRect();
+    pointer.x = e.clientX - r.left;
+    pointer.y = e.clientY - r.top - (e.pointerType === 'touch' ? 50 : 0);
+    pointer.has = true;
+  }
+});
+
+window.addEventListener('pointerup', e => {
+  if (e.pointerType !== 'mouse') holding = false;
+});
+
+/* ================= 启动 ================= */
+resize();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
+<!-- （注：内容由AI生成） -->
